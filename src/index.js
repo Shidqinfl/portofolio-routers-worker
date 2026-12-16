@@ -1,84 +1,126 @@
 
-const FALLBACK_ORIGIN =
-  "https://portofolio-workernpages.snaufalm.workers.dev/";
+const FAILURE_STATUSES = new Set([
+  500, 502, 503, 504, 520, 521, 522,
+  523, 524, 525, 526, 527, 530
+]);
 
 function isOriginFailure(response) {
-  return response.status >= 502 &&
-         response.status <= 599;
+  return FAILURE_STATUSES.has(response.status);
 }
 
-async function serveFallback(request) {
-  const fallbackUrl = new URL("/", FALLBACK_ORIGIN);
+function isHtmlRequest(request) {
+  const accept = request.headers.get("Accept") || "";
+  return accept.includes("text/html");
+}
 
-  // Static fallback hanya melayani GET dan HEAD.
-  const fallbackRequest = new Request(fallbackUrl, {
-    method: request.method,
+function unavailable(message, status = 503) {
+  return new Response(message, {
+    status,
     headers: {
-      "Accept": request.headers.get("Accept") || "text/html"
+      "Content-Type": "text/plain; charset=utf-8",
+      "Cache-Control": "no-store",
+      "Retry-After": "60"
     }
   });
+}
 
-  const response = await fetch(fallbackRequest);
+async function serveFallback(request, env) {
+  if (!env.FALLBACK) {
+    throw new Error("FALLBACK service binding is missing");
+  }
+
+  // Backup Worker menyediakan halaman statis di root.
+  const fallbackRequest = new Request(
+    "https://fallback.internal/",
+    {
+      method: request.method,
+      headers: {
+        "Accept": "text/html"
+      }
+    }
+  );
+
+  const response = await env.FALLBACK.fetch(fallbackRequest);
 
   const headers = new Headers(response.headers);
-  headers.set("X-Failover", "cloudflare-pages");
+
+  headers.set("X-Failover", "backup-worker");
+  headers.set("X-Origin-Mode", "fallback");
+  headers.set("Cache-Control", "no-store");
 
   return new Response(response.body, {
     status: response.status,
-    statusText: response.statusText,
     headers
   });
 }
 
 export default {
-  async fetch(request) {
-    const url = new URL(request.url);
+  async fetch(request, env) {
+    const method = request.method;
 
-    // Jangan mengubah WebSocket menjadi halaman HTML.
-    if (request.headers.get("Upgrade")?.toLowerCase() === "websocket") {
-      return new Response("Primary origin unavailable", {
-        status: 503
-      });
+    // WebSocket tidak dialihkan ke halaman statis.
+    if (
+      request.headers.get("Upgrade")?.toLowerCase() === "websocket"
+    ) {
+      return unavailable("Primary origin unavailable");
     }
 
+    // Jangan mengirim request non-GET/HEAD ke halaman backup.
+    const canFallback = ["GET", "HEAD"].includes(method);
+
+    let originFailed = false;
+
     try {
-      // Forward request ke origin yang dikonfigurasi
-      // pada DNS Cloudflare (Cloudflare Tunnel).
+      // Worker Route meneruskan request ke origin hostname asli.
       const response = await fetch(request);
 
       if (!isOriginFailure(response)) {
-        return response;
+        const headers = new Headers(response.headers);
+
+        headers.set("X-Origin-Mode", "homelab");
+
+        return new Response(response.body, {
+          status: response.status,
+          statusText: response.statusText,
+          headers
+        });
       }
 
-      console.log(
-        `Origin failure: ${response.status} ${url.pathname}`
+      originFailed = true;
+
+      console.error(
+        `Origin failure: HTTP ${response.status}`
       );
 
     } catch (error) {
-      console.error("Origin unreachable:", error);
+      originFailed = true;
+
+      console.error("Origin fetch failed:", error);
     }
 
-    if (!["GET", "HEAD"].includes(request.method)) {
-      return new Response(
-        "Primary origin unavailable. Please retry later.",
-        {
-          status: 503,
-          headers: {
-            "Content-Type": "text/plain",
-            "Retry-After": "60"
-          }
-        }
+    if (!originFailed) {
+      return unavailable("Unknown origin failure");
+    }
+
+    if (!canFallback) {
+      return unavailable(
+        "Primary origin unavailable. Please retry later."
       );
+    }
+
+    // Fallback hanya untuk navigasi halaman HTML.
+    if (!isHtmlRequest(request)) {
+      return unavailable("Primary origin unavailable");
     }
 
     try {
-      return await serveFallback(request);
-    } catch (error) {
-      console.error("Fallback failure:", error);
+      return await serveFallback(request, env);
 
-      return new Response(
-        "Portfolio temporarily unavailable.",
-        { status: 503 }
+    } catch (error) {
+      console.error("Backup Worker failure:", error);
+
+      return unavailable(
+        "Portfolio and backup service are temporarily unavailable."
       );
     }
   }
