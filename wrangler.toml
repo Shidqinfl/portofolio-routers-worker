@@ -1,8 +1,5 @@
 
-{
-  "$schema": "https://raw.githubusercontent.com/cloudflare/workers-sdk/main/packages/wrangler/config-schema.json",
-  "name": "snm-portfolio-router",
-  "main": "src/index.js",
-  "compatibility_date": "2026-12-16",
-  "workers_dev": false
-}
+name = "snm-portfolio-router"
+main = "src/index.js"
+compatibility_date = "2026-12-16"
+workers_dev = false
