@@ -1,4 +1,3 @@
-
 name = "snm-portfolio-router"
 main = "src/index.js"
 compatibility_date = "2026-12-16"
