@@ -1,6 +1,6 @@
 
 const FALLBACK_ORIGIN =
-  "https://snm-portfolio-backup.pages.dev";
+  "https://portofolio-workernpages.snaufalm.workers.dev/";
 
 function isOriginFailure(response) {
   return response.status >= 502 &&
